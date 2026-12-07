@@ -184,11 +184,6 @@
       animation: pulseDot 1.2s infinite;
     }
 
-    .dot.error {
-      background: var(--red);
-      box-shadow: 0 0 8px var(--red);
-    }
-
     @keyframes pulseDot {
       0%, 100% { opacity: 1; transform: scale(1); }
       50% { opacity: 0.4; transform: scale(0.85); }
@@ -272,12 +267,22 @@
       color: #38bdf8;
       font-variant-numeric: tabular-nums;
       min-height: 16px;
-      margin-bottom: 4px;
+      margin-bottom: 6px;
+    }
+
+    .canvas-wrap {
+      width: 100%;
+      height: 270px;
+      position: relative;
+      background: #090e18;
+      border-radius: 12px;
+      border: 1px solid #162033;
+      overflow: hidden;
     }
 
     canvas#candleCanvas {
       width: 100%;
-      height: 265px;
+      height: 100%;
       display: block;
       touch-action: none;
     }
@@ -482,7 +487,7 @@
       <div class="index-card" onclick="openTerminal('NIFTY')">
         <div class="index-info">
           <h2>NIFTY 50</h2>
-          <span>NSE Index • Live 1m/5m Candlesticks + VWAP</span>
+          <span>NSE Index • Live 1m Candlesticks + VWAP</span>
         </div>
         <div class="index-arrow">→</div>
       </div>
@@ -490,7 +495,7 @@
       <div class="index-card" onclick="openTerminal('SENSEX')">
         <div class="index-info">
           <h2>SENSEX</h2>
-          <span>BSE 30 Index • Live 1m/5m Candlesticks + VWAP</span>
+          <span>BSE 30 Index • Live 1m Candlesticks + VWAP</span>
         </div>
         <div class="index-arrow">→</div>
       </div>
@@ -503,7 +508,7 @@
       <button class="back-btn" onclick="goBack()">← Change Index</button>
       <div class="feed-pill">
         <span class="dot" id="feed-dot"></span>
-        <span id="feed-status">CONNECTING...</span>
+        <span id="feed-status">SYNCING...</span>
       </div>
     </div>
 
@@ -512,8 +517,8 @@
       <div class="price-top">
         <div>
           <div class="symbol-tag" id="sym-title">NIFTY 50 • NSE INDIA</div>
-          <div class="live-ltp" id="live-ltp">Loading...</div>
-          <div class="time-note" id="time-note">Syncing live exchange feed...</div>
+          <div class="live-ltp" id="live-ltp">Syncing...</div>
+          <div class="time-note" id="time-note">Connecting to live exchange feed...</div>
         </div>
         <div class="change-pill up" id="chg-pill">--</div>
       </div>
@@ -524,11 +529,13 @@
           <span><i class="leg-dot" style="background:#f59e0b;"></i>EMA 21</span>
           <span><i class="leg-dot" style="background:#a855f7;"></i>VWAP</span>
         </div>
-        <span>LIVE CANDLESTICKS</span>
+        <span>1M CANDLESTICKS</span>
       </div>
 
       <div class="ohlc-readout" id="ohlc-readout">Touch/drag on candles to inspect OHLC</div>
-      <canvas id="candleCanvas"></canvas>
+      <div class="canvas-wrap">
+        <canvas id="candleCanvas"></canvas>
+      </div>
     </div>
 
     <!-- AI SCAN BUTTON -->
@@ -585,7 +592,7 @@
     let hoverIdx = -1;
 
     function formatNum(num) {
-      if (num === null || num === undefined || isNaN(num)) return "--";
+      if (num === null || num === undefined || isNaN(num) || num === 0) return "--";
       return num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
@@ -607,7 +614,7 @@
       lastPrice = 0;
       hoverIdx = -1;
       resetBanner();
-      startLiveFeed();
+      setTimeout(startLiveFeed, 60);
     }
 
     function goBack() {
@@ -626,16 +633,18 @@
     async function startLiveFeed() {
       if (pollTimer) clearInterval(pollTimer);
       document.getElementById("sym-title").textContent = INDEX_CONFIG[currentIndex].title;
-      document.getElementById("live-ltp").textContent = "Loading...";
+      if (candles.length === 0) {
+        document.getElementById("live-ltp").textContent = "Syncing...";
+      }
 
       await fetchFromServer();
 
-      // Poll every 2.5 seconds for smooth live candle updates
+      // Poll every 6 seconds so Yahoo never rate-limits Vercel IP
       pollTimer = setInterval(async () => {
         if (isIndianMarketOpen()) {
           await fetchFromServer();
         }
-      }, 2500);
+      }, 6000);
     }
 
     async function fetchFromServer() {
@@ -650,12 +659,11 @@
           throw new Error(json.error || "Feed unavailable");
         }
 
-        // Show latest 75 candles for crisp zoom
-        candles = json.candles.slice(-75);
-        prevClose = json.previousClose || candles[0].open;
-        const liveTick = json.regularMarketPrice || candles[candles.length - 1].close;
+        candles = json.candles.slice(-65);
+        prevClose = Number(json.previousClose) || candles[0].open;
+        const liveTick = Number(json.regularMarketPrice) || candles[candles.length - 1].close;
 
-        // Update active last candle in real time
+        // Update active candle with latest tick
         const latestCandle = candles[candles.length - 1];
         latestCandle.close = liveTick;
         if (liveTick > latestCandle.high) latestCandle.high = liveTick;
@@ -665,13 +673,14 @@
 
         const marketOpen = isIndianMarketOpen();
         dot.className = marketOpen ? "dot live" : "dot";
-        statusEl.textContent = marketOpen ? "LIVE AUTO-SYNC (2.5s)" : "MARKET CLOSED (REAL DATA)";
+        statusEl.textContent = marketOpen ? "LIVE AUTO-SYNC (6s)" : "MARKET CLOSED";
 
         updatePriceDisplay(liveTick, marketOpen);
         drawCandles();
       } catch (err) {
-        dot.className = "dot error";
-        statusEl.textContent = "RECONNECTING...";
+        // Keep last valid price/chart visible on transient hiccup
+        dot.className = "dot";
+        statusEl.textContent = candles.length > 0 ? "LIVE SYNC (RETRYING...)" : "CONNECTING...";
       }
     }
 
@@ -700,17 +709,18 @@
     }
 
     function updatePriceDisplay(current, marketOpen) {
+      if (!current || isNaN(current)) return;
       const ltpEl = document.getElementById("live-ltp");
       ltpEl.textContent = formatNum(current);
 
       if (lastPrice && current !== lastPrice) {
         ltpEl.style.color = current > lastPrice ? "#10b981" : "#ef4444";
-        setTimeout(() => { ltpEl.style.color = "#f8fafc"; }, 450);
+        setTimeout(() => { ltpEl.style.color = "#f8fafc"; }, 500);
       }
       lastPrice = current;
 
       const diff = current - prevClose;
-      const pct = (diff / prevClose) * 100;
+      const pct = prevClose ? (diff / prevClose) * 100 : 0;
       const chgEl = document.getElementById("chg-pill");
       const sign = diff >= 0 ? "+" : "";
       chgEl.textContent = `${sign}${formatNum(diff)} (${sign}${pct.toFixed(2)}%)`;
@@ -724,17 +734,17 @@
 
     function drawCandles() {
       const canvas = document.getElementById("candleCanvas");
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
+      const wrap = canvas.parentElement;
+      const w = wrap.clientWidth || 340;
+      const h = wrap.clientHeight || 270;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
       const ctx = canvas.getContext("2d");
       ctx.scale(dpr, dpr);
 
-      const w = rect.width, h = rect.height;
-      const padL = 8, padR = 62, padT = 14, padB = 20;
+      const padL = 8, padR = 62, padT = 16, padB = 20;
       ctx.clearRect(0, 0, w, h);
       if (candles.length < 2) return;
 
@@ -744,15 +754,15 @@
       const chartW = w - padL - padR;
       const chartH = h - padTop - padB;
       const slotW = chartW / candles.length;
-      const bodyW = Math.max(2.2, Math.min(10, slotW * 0.65));
+      const bodyW = Math.max(2.5, Math.min(10, slotW * 0.65));
 
       const getX = i => padL + slotW * i + slotW / 2;
       const getY = val => padTop + chartH - ((val - minVal) / range) * chartH;
 
-      // Grid
+      // Grid & Right Price Axis
       ctx.strokeStyle = "#162033";
       ctx.lineWidth = 1;
-      ctx.font = "10px Inter, sans-serif";
+      ctx.font = "10px sans-serif";
       ctx.fillStyle = "#64748b";
       for (let g = 0; g <= 4; g++) {
         const y = padT + (chartH / 4) * g;
@@ -764,26 +774,26 @@
         ctx.fillText(val.toFixed(0), w - padR + 6, y + 3);
       }
 
-      // Candles
+      // Draw Candles
       candles.forEach((c, i) => {
         const x = getX(i);
         const isGreen = c.close >= c.open;
         const color = isGreen ? "#10b981" : "#ef4444";
 
         ctx.strokeStyle = color;
-        ctx.lineWidth = 1.2;
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(x, getY(c.high));
         ctx.lineTo(x, getY(c.low));
         ctx.stroke();
 
         const topY = Math.min(getY(c.open), getY(c.close));
-        const bodyH = Math.max(1.5, Math.abs(getY(c.close) - getY(c.open)));
+        const bodyH = Math.max(2, Math.abs(getY(c.close) - getY(c.open)));
         ctx.fillStyle = color;
         ctx.fillRect(x - bodyW / 2, topY, bodyW, bodyH);
       });
 
-      // Overlays
+      // Overlays (EMA 9, EMA 21, VWAP)
       const drawLine = (arr, color, dashed = false) => {
         ctx.save();
         ctx.strokeStyle = color;
@@ -802,15 +812,21 @@
       drawLine(ema21Series, "#f59e0b", false);
       drawLine(vwapSeries, "#a855f7", true);
 
-      // Live Price Dashed Line
-      const liveY = getY(candles[candles.length - 1].close);
+      // Live Price Horizontal Line & Tag
+      const liveClose = candles[candles.length - 1].close;
+      const liveY = getY(liveClose);
       ctx.save();
-      ctx.strokeStyle = "rgba(96, 165, 250, 0.5)";
+      ctx.strokeStyle = "#3b82f6";
       ctx.setLineDash([2, 2]);
       ctx.beginPath();
       ctx.moveTo(padL, liveY);
       ctx.lineTo(w - padR, liveY);
       ctx.stroke();
+      ctx.fillStyle = "#2563eb";
+      ctx.fillRect(w - padR + 2, liveY - 8, 56, 16);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 10px sans-serif";
+      ctx.fillText(liveClose.toFixed(0), w - padR + 6, liveY + 3);
       ctx.restore();
 
       if (hoverIdx >= 0 && hoverIdx < candles.length) {
@@ -891,8 +907,8 @@
       await fetchFromServer();
       btn.innerHTML = "<span>⚡ AI SCAN — CALL YA PUT CHECK KAREIN</span>";
 
-      if (candles.length < 15) {
-        alert("Market candles abhi load ho rahe hain, 2 second baad dubara AI Scan dabayein.");
+      if (candles.length < 10) {
+        alert("Market candles abhi load ho rahe hain, 3 second baad dubara AI Scan dabayein.");
         return;
       }
 
@@ -903,7 +919,6 @@
       const atr = calcATR(candles, 14);
       const adx = calcADX(candles, 14);
 
-      // Opening Range (First 15 mins = 15 candles of 1m)
       const orbSlice = candles.slice(0, Math.min(15, candles.length));
       const orbHigh = Math.max(...orbSlice.map(c => c.high));
       const orbLow = Math.min(...orbSlice.map(c => c.low));
